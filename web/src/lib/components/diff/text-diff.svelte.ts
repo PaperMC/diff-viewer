@@ -205,6 +205,19 @@ const joiner = "\uE000";
 const noTrailingNewlineMarker: string =
   joiner + joiner + ["PATCH", "ROULETTE", "NO", "TRAILING", "NEWLINE", "MARKER"].join(joiner) + joiner + joiner;
 
+function makeNoTrailingNewlineSegment(baseClasses: string = ""): LineSegment {
+  return {
+    iconClass: "octicon--no-entry-16",
+    caption: "No trailing newline",
+    classes: baseClasses ? `${baseClasses} text-red-600` : "text-red-600",
+  };
+}
+
+interface BufferedLine {
+  text: string;
+  noTrailingNewline: boolean;
+}
+
 enum LineProcessorState {
   CONTEXT,
   ADD,
@@ -215,9 +228,9 @@ class LineProcessor {
   private contentLines: string[] = [];
   private output: PatchLine[] = [];
   private state: LineProcessorState = LineProcessorState.CONTEXT;
-  private addLinesText: string[] = [];
-  private removeLinesText: string[] = [];
-  private contextLinesText: string[] = [];
+  private addLines: BufferedLine[] = [];
+  private removeLines: BufferedLine[] = [];
+  private contextLines: BufferedLine[] = [];
   private fromFile: string | undefined;
   private toFile: string | undefined;
   private patchFile: boolean = false;
@@ -256,9 +269,9 @@ class LineProcessor {
     this.oldLineNo = hunk.oldStart;
     this.newLineNo = hunk.newStart;
     this.state = LineProcessorState.CONTEXT;
-    this.addLinesText = [];
-    this.removeLinesText = [];
-    this.contextLinesText = [];
+    this.addLines = [];
+    this.removeLines = [];
+    this.contextLines = [];
     this.fromFile = fromFile;
     this.toFile = toFile;
     this.patchFile = this.isPatchFile(fromFile) || this.isPatchFile(toFile);
@@ -295,13 +308,19 @@ class LineProcessor {
           // This is metadata for the previous line
           switch (this.state) {
             case LineProcessorState.ADD:
-              this.addLinesText[this.addLinesText.length - 1] += noTrailingNewlineMarker;
+              if (this.addLines.length > 0) {
+                this.addLines[this.addLines.length - 1].noTrailingNewline = true;
+              }
               break;
             case LineProcessorState.REMOVE:
-              this.removeLinesText[this.removeLinesText.length - 1] += noTrailingNewlineMarker;
+              if (this.removeLines.length > 0) {
+                this.removeLines[this.removeLines.length - 1].noTrailingNewline = true;
+              }
               break;
             case LineProcessorState.CONTEXT:
-              this.contextLinesText[this.contextLinesText.length - 1] += noTrailingNewlineMarker;
+              if (this.contextLines.length > 0) {
+                this.contextLines[this.contextLines.length - 1].noTrailingNewline = true;
+              }
               break;
           }
           continue;
@@ -316,7 +335,7 @@ class LineProcessor {
         /*
          * Transition to CONTEXT
          */
-        if (this.wordDiffs && this.addLinesText.length == this.removeLinesText.length) {
+        if (this.wordDiffs && this.addLines.length == this.removeLines.length) {
           await this.processLineDiff();
         } else {
           // The added and removed lines are not adjacent or are not symmetric
@@ -329,18 +348,19 @@ class LineProcessor {
         await this.appendRemainingPlain();
       }
 
+      const entry: BufferedLine = { text: lineText.substring(1), noTrailingNewline: false };
       if (this.state === LineProcessorState.ADD) {
-        this.addLinesText.push(lineText.substring(1));
+        this.addLines.push(entry);
       } else if (this.state === LineProcessorState.REMOVE) {
-        this.removeLinesText.push(lineText.substring(1));
+        this.removeLines.push(entry);
       } else {
-        this.contextLinesText.push(lineText.substring(1));
+        this.contextLines.push(entry);
       }
     }
 
     if (this.state === LineProcessorState.CONTEXT) {
       await this.appendRemainingPlain();
-    } else if (this.wordDiffs && this.addLinesText.length == this.removeLinesText.length) {
+    } else if (this.wordDiffs && this.addLines.length == this.removeLines.length) {
       await this.processLineDiff();
     } else {
       // The added and removed lines are not adjacent or are not symmetric
@@ -427,9 +447,13 @@ class LineProcessor {
   }
 
   private async appendRemainingPlain() {
-    for (let i = 0; i < this.removeLinesText.length; i++) {
-      const text = this.removeLinesText[i];
-      const content = await this.codeToSegmentsPlain(text, LineProcessorState.REMOVE);
+    for (let i = 0; i < this.removeLines.length; i++) {
+      const { text, noTrailingNewline } = this.removeLines[i];
+      const content =
+        text === "" && noTrailingNewline ? [] : await this.codeToSegmentsPlain(text, LineProcessorState.REMOVE);
+      if (noTrailingNewline) {
+        content.push(makeNoTrailingNewlineSegment());
+      }
       this.output.push({
         content,
         type: PatchLineType.REMOVE,
@@ -438,9 +462,13 @@ class LineProcessor {
         newLineNo: undefined,
       });
     }
-    for (let i = 0; i < this.addLinesText.length; i++) {
-      const text = this.addLinesText[i];
-      const content = await this.codeToSegmentsPlain(text, LineProcessorState.ADD);
+    for (let i = 0; i < this.addLines.length; i++) {
+      const { text, noTrailingNewline } = this.addLines[i];
+      const content =
+        text === "" && noTrailingNewline ? [] : await this.codeToSegmentsPlain(text, LineProcessorState.ADD);
+      if (noTrailingNewline) {
+        content.push(makeNoTrailingNewlineSegment());
+      }
       this.output.push({
         content,
         type: PatchLineType.ADD,
@@ -449,9 +477,13 @@ class LineProcessor {
         newLineNo: this.newLineNo++,
       });
     }
-    for (let i = 0; i < this.contextLinesText.length; i++) {
-      const text = this.contextLinesText[i];
-      const content = await this.codeToSegmentsPlain(text, LineProcessorState.CONTEXT);
+    for (let i = 0; i < this.contextLines.length; i++) {
+      const { text, noTrailingNewline } = this.contextLines[i];
+      const content =
+        text === "" && noTrailingNewline ? [] : await this.codeToSegmentsPlain(text, LineProcessorState.CONTEXT);
+      if (noTrailingNewline) {
+        content.push(makeNoTrailingNewlineSegment());
+      }
       this.output.push({
         content,
         type: PatchLineType.CONTEXT,
@@ -460,23 +492,32 @@ class LineProcessor {
         newLineNo: this.newLineNo++,
       });
     }
-    this.removeLinesText = [];
-    this.addLinesText = [];
-    this.contextLinesText = [];
+    this.removeLines = [];
+    this.addLines = [];
+    this.contextLines = [];
   }
 
   private async processLineDiff() {
-    const addLines: LineSegment[][] = [];
-    const removeLines: LineSegment[][] = [];
+    const addLines: { content: LineSegment[]; text: string }[] = [];
+    const removeLines: { content: LineSegment[]; text: string }[] = [];
 
-    for (let j = 0; j < this.addLinesText.length; j++) {
+    for (let j = 0; j < this.addLines.length; j++) {
+      const removeEntry = this.removeLines[j];
+      const addEntry = this.addLines[j];
+
       // Get syntax highlighting from Shiki for both lines
-      const removeShikiResult = await this.codeToTokensResult(this.removeLinesText[j], LineProcessorState.REMOVE);
-      const addShikiResult = await this.codeToTokensResult(this.addLinesText[j], LineProcessorState.ADD);
+      const removeShikiResult = await this.codeToTokensResult(removeEntry.text, LineProcessorState.REMOVE);
+      const addShikiResult = await this.codeToTokensResult(addEntry.text, LineProcessorState.ADD);
 
-      // Tokenize for diff
-      const removeStringTokens = genericTokenize(this.removeLinesText[j]);
-      const addStringTokens = genericTokenize(this.addLinesText[j]);
+      // Tokenize for diff, keeping the no-trailing-newline marker as its own token
+      const removeStringTokens = genericTokenize(removeEntry.text);
+      if (removeEntry.noTrailingNewline) {
+        removeStringTokens.push(noTrailingNewlineMarker);
+      }
+      const addStringTokens = genericTokenize(addEntry.text);
+      if (addEntry.noTrailingNewline) {
+        addStringTokens.push(noTrailingNewlineMarker);
+      }
 
       const diffResult = diffArrays(removeStringTokens, addStringTokens, {
         oneChangePerToken: false,
@@ -489,12 +530,11 @@ class LineProcessor {
       let addPos = 0;
 
       for (const change of diffResult) {
-        const text = change.value.join("");
         if (change.added) {
-          const segments = this.makeSegments(
+          const { segments, consumedLength } = this.makeChangeSegments(
             addShikiResult,
             addPos,
-            text,
+            change.value,
             `bg-[var(--inserted-text-bg)]`,
             LineProcessorState.ADD,
           );
@@ -503,12 +543,12 @@ class LineProcessor {
           segments[segments.length - 1].classes = segments[segments.length - 1].classes + " rounded-r-sm";
 
           addLine.push(...segments);
-          addPos += text.length;
+          addPos += consumedLength;
         } else if (change.removed) {
-          const segments = this.makeSegments(
+          const { segments, consumedLength } = this.makeChangeSegments(
             removeShikiResult,
             removePos,
-            text,
+            change.value,
             `bg-[var(--removed-text-bg)]`,
             LineProcessorState.REMOVE,
           );
@@ -517,45 +557,70 @@ class LineProcessor {
           segments[segments.length - 1].classes = segments[segments.length - 1].classes + " rounded-r-sm";
 
           removeLine.push(...segments);
-          removePos += text.length;
+          removePos += consumedLength;
         } else {
-          addLine.push(...this.makeSegments(addShikiResult, addPos, text, "", LineProcessorState.ADD));
-          addPos += text.length;
+          const addPart = this.makeChangeSegments(addShikiResult, addPos, change.value, "", LineProcessorState.ADD);
+          addLine.push(...addPart.segments);
+          addPos += addPart.consumedLength;
 
-          removeLine.push(...this.makeSegments(removeShikiResult, removePos, text, "", LineProcessorState.REMOVE));
-          removePos += text.length;
+          const removePart = this.makeChangeSegments(
+            removeShikiResult,
+            removePos,
+            change.value,
+            "",
+            LineProcessorState.REMOVE,
+          );
+          removeLine.push(...removePart.segments);
+          removePos += removePart.consumedLength;
         }
       }
 
       if (addLine.length !== 0) {
-        addLines.push(addLine);
+        addLines.push({ content: addLine, text: addEntry.text });
       }
       if (removeLine.length !== 0) {
-        removeLines.push(removeLine);
+        removeLines.push({ content: removeLine, text: removeEntry.text });
       }
     }
 
     removeLines.forEach((line) => {
       this.output.push({
-        content: line,
+        content: line.content,
         type: PatchLineType.REMOVE,
-        innerPatchLineType: this.getInnerType(line[0].text!),
+        innerPatchLineType: this.getInnerType(line.text),
         oldLineNo: this.oldLineNo++,
         newLineNo: undefined,
       });
     });
     addLines.forEach((line) => {
       this.output.push({
-        content: line,
+        content: line.content,
         type: PatchLineType.ADD,
-        innerPatchLineType: this.getInnerType(line[0].text!),
+        innerPatchLineType: this.getInnerType(line.text),
         oldLineNo: undefined,
         newLineNo: this.newLineNo++,
       });
     });
 
-    this.addLinesText = [];
-    this.removeLinesText = [];
+    this.addLines = [];
+    this.removeLines = [];
+  }
+
+  private makeChangeSegments(
+    shikiResult: TokensResult | null,
+    startPosition: number,
+    tokens: string[],
+    baseClasses: string,
+    lineState: LineProcessorState,
+  ): { segments: LineSegment[]; consumedLength: number } {
+    const hasMarker = tokens.length > 0 && tokens[tokens.length - 1] === noTrailingNewlineMarker;
+    const text = (hasMarker ? tokens.slice(0, -1) : tokens).join("");
+    const segments: LineSegment[] =
+      text.length > 0 ? this.makeSegments(shikiResult, startPosition, text, baseClasses, lineState) : [];
+    if (hasMarker) {
+      segments.push(makeNoTrailingNewlineSegment(baseClasses));
+    }
+    return { segments, consumedLength: text.length };
   }
 
   private makeSegments(
@@ -637,22 +702,6 @@ class LineProcessor {
       if (line.content.length === 0 || (line.content.length === 1 && line.content[0].text === "")) {
         line.lineBreak = true;
         line.content = [];
-        continue;
-      }
-      const lastSegment = line.content[line.content.length - 1];
-      if (!lastSegment.text) {
-        continue;
-      }
-      if (lastSegment.text.endsWith(noTrailingNewlineMarker)) {
-        lastSegment.text = lastSegment.text.substring(0, lastSegment.text.length - noTrailingNewlineMarker.length);
-        if (lastSegment.text === "") {
-          line.content.pop();
-        }
-        line.content.push({
-          iconClass: "octicon--no-entry-16",
-          caption: "No trailing newline",
-          classes: lastSegment.classes + " text-red-600",
-        });
       }
     }
   }
