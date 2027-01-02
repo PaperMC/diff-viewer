@@ -33,6 +33,7 @@ jobs:
                   accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
                   githubToken: ${{ secrets.GITHUB_TOKEN }}
                   projectName: "diffs"
+                  branch: "preview-${{ github.event.workflow_run.id }}"
                   directory: ${{ steps.preview-build-artifact.outputs.download-path }}/cloudflare
                   wranglerVersion: "4"
                   deploymentName: Preview
